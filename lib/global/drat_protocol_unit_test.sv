@@ -990,6 +990,94 @@ module drat_protocol_unit_test;
 
     `SVTEST_END
 
+    //=========================================================================
+    // EXTENDED_TX packet types (24-byte header, coefficient in beat 2)
+    //=========================================================================
+    // Code values.
+    //-------------------------------------------------------------------------
+    `SVTEST(ext_tx_type_encodings)
+        `FAIL_UNLESS_EQUAL(INT16_COMPLEX_EXTENDED_TX, 8'h46);
+        `FAIL_UNLESS_EQUAL(INT16_COMPLEX_EXTENDED_TX_EOB, 8'h56);
+        // Bit 6 marks the extended family, bit 4 marks EOB.
+        `FAIL_UNLESS_EQUAL(INT16_COMPLEX_EXTENDED_TX_EOB,
+                           INT16_COMPLEX_EXTENDED_TX | 8'h10);
+
+    `SVTEST_END
+
+    //-------------------------------------------------------------------------
+    // is_extended_tx_type is true for 0x46 and 0x56 only. The two codes are
+    // not in the extended or extended2 families.
+    //-------------------------------------------------------------------------
+    `SVTEST(ext_tx_type_predicate)
+        logic [7:0] code;
+
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(INT16_COMPLEX_EXTENDED_TX), 1'b1);
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(INT16_COMPLEX_EXTENDED_TX_EOB), 1'b1);
+        `FAIL_UNLESS_EQUAL(is_extended_type(INT16_COMPLEX_EXTENDED_TX), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended_type(INT16_COMPLEX_EXTENDED_TX_EOB), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended2_type(INT16_COMPLEX_EXTENDED_TX), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended2_type(INT16_COMPLEX_EXTENDED_TX_EOB), 1'b0);
+
+        // Neighbours that share a nibble with the new codes.
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(8'h40), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(8'h50), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(8'h06), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(8'h16), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(8'h66), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(8'h76), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_extended_tx_type(8'hC6), 1'b0);
+
+        // Exhaustive over every 8-bit code.
+        for (int c = 0; c < 256; c++) begin
+            code = c[7:0];
+            `FAIL_UNLESS_EQUAL(is_extended_tx_type(code),
+                               (code == 8'h46) || (code == 8'h56));
+        end
+
+    `SVTEST_END
+
+    //-------------------------------------------------------------------------
+    // header_bytes: 24 for the two new codes. Every code checked against the
+    // documented rule (544 for 0x44/0x45/0x54; 24 for 0x40/0x50/0x46/0x56;
+    // 16 otherwise, including 0x60/0x70).
+    //-------------------------------------------------------------------------
+    `SVTEST(ext_tx_header_bytes)
+        logic [7:0] code;
+        logic [15:0] expected;
+
+        `FAIL_UNLESS_EQUAL(header_bytes(INT16_COMPLEX_EXTENDED_TX), 16'd24);
+        `FAIL_UNLESS_EQUAL(header_bytes(INT16_COMPLEX_EXTENDED_TX_EOB), 16'd24);
+        // Header, timestamp and coefficient beats.
+        `FAIL_UNLESS_EQUAL(header_bytes(INT16_COMPLEX_EXTENDED_TX), 16'(3 * 8));
+        // Samples in a 1472-byte packet.
+        `FAIL_UNLESS_EQUAL((1472 - header_bytes(INT16_COMPLEX_EXTENDED_TX)) / 4, 362);
+
+        for (int c = 0; c < 256; c++) begin
+            code = c[7:0];
+            if ((code == 8'h44) || (code == 8'h45) || (code == 8'h54)) begin
+                expected = 16'd544;
+            end else if ((code == 8'h40) || (code == 8'h50) ||
+                         (code == 8'h46) || (code == 8'h56)) begin
+                expected = 16'd24;
+            end else begin
+                expected = 16'd16;
+            end
+            `FAIL_UNLESS_EQUAL(header_bytes(code), expected);
+        end
+
+    `SVTEST_END
+
+    //-------------------------------------------------------------------------
+    // End of frame and end of burst classification of the new codes.
+    //-------------------------------------------------------------------------
+    `SVTEST(ext_tx_eob_classification)
+        `FAIL_UNLESS_EQUAL(is_end_of_frame_type(INT16_COMPLEX_EXTENDED_TX), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_end_of_frame_type(INT16_COMPLEX_EXTENDED_TX_EOB), 1'b1);
+        `FAIL_UNLESS_EQUAL(is_end_of_burst_type(INT16_COMPLEX_EXTENDED_TX), 1'b0);
+        `FAIL_UNLESS_EQUAL(is_end_of_burst_type(INT16_COMPLEX_EXTENDED_TX_EOB), 1'b1);
+
+    `SVTEST_END
+
     `SVUNIT_TESTS_END
 
 endmodule
