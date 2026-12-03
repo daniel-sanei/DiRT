@@ -44,7 +44,10 @@
 //-----------------------------------------------------------------------------
 
 module axis_pkt_to_stream
-
+    #(
+      // Accept INT16_COMPLEX_EXTENDED_TX* packets and output their per-packet coefficient.
+      parameter bit EXTENDED_TX_ENABLE = 1'b0
+      )
     (
      input logic        clk,
      input logic        rst,
@@ -65,6 +68,10 @@ module axis_pkt_to_stream
      input logic        error_policy_next_packet,
      // Flag Output beats that are active sample data vs zero padding
      output logic       run_out,
+     // Coefficient of the extended TX packet that the current output sample came from.
+     // Valid flag is 0 for all other output beats. Same cycle as axis_stream.
+     output logic        ext_coef_valid_out,
+     output logic [31:0] ext_coef_out,
      // Dirt/DRat packetized stream in
      axis_t.slave axis_pkt,
      // Status pkt stream out
@@ -83,7 +90,7 @@ module axis_pkt_to_stream
 
 
     // Width of FIFO passing unframed IQ samples plus metadata
-    localparam C_FIFO_WIDTH = $bits(pkt_to_stream_fifo_t);
+    localparam C_FIFO_WIDTH = EXTENDED_TX_ENABLE ? $bits(pkt_to_stream_ext_fifo_t) : $bits(pkt_to_stream_fifo_t);
 
     // Time compare flags
     logic               late, now;
@@ -105,13 +112,16 @@ module axis_pkt_to_stream
     // Deframe packets here, place in short FIFO with metadata that can drive
     // output stream with consistant latency
     //
-    axis_deframer axis_deframer_i (
-                                   .clk(clk),
-                                   .rst(rst),
-                                   .enable_in(deframer_enable),
-                                   .axis_pkt_in(axis_pkt),
-                                   .axis_tail_out(axis_tail)
-                                   );
+    axis_deframer  #(
+                     .EXTENDED_TX_ENABLE(EXTENDED_TX_ENABLE)
+                     )
+    axis_deframer_i (
+                     .clk(clk),
+                     .rst(rst),
+                     .enable_in(deframer_enable),
+                     .axis_pkt_in(axis_pkt),
+                     .axis_tail_out(axis_tail)
+                     );
 
 
     // FIFO buffers unframed samples plus associated state
@@ -147,6 +157,23 @@ module axis_pkt_to_stream
                                        .run_out(run_out),
                                        .axis_stream(axis_stream)
                                        );
+
+    //
+    // Coefficient comes from the same FIFO head line as the output sample, so it stays aligned.
+    // run_out is 0 in idle, error, underflow and bad sequence cycles, which then use the CSR coefficient.
+    //
+    generate
+        if (EXTENDED_TX_ENABLE) begin: extended_tx
+            pkt_to_stream_ext_fifo_t head;
+
+            assign head = axis_head.tdata;
+            assign ext_coef_valid_out = run_out && head.ext_valid;
+            assign ext_coef_out = head.coef;
+        end else begin: no_extended_tx
+            assign ext_coef_valid_out = 1'b0;
+            assign ext_coef_out = 32'h0;
+        end
+    endgenerate
 
     //
     // Send status reports upstream

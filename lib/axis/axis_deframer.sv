@@ -20,6 +20,10 @@
 //-----------------------------------------------------------------------------
 
 module  axis_deframer
+    #(
+      // Accept INT16_COMPLEX_EXTENDED_TX* packets and carry their coefficient in the FIFO line.
+      parameter bit EXTENDED_TX_ENABLE = 1'b0
+      )
     (
      input logic clk,
      input logic rst,
@@ -46,8 +50,10 @@ module  axis_deframer
     logic [31:0] flow_id;
     // Timestamp extracted from header
     logic [63:0] timestamp;
+    // Flag if this packet is INT16_COMPLEX_EXTENDED_TX* (always 0 if EXTENDED_TX_ENABLE is clear).
+    logic        ext_tx;
     // FIFO output bus is packed struct data
-    //pkt_to_stream_fifo_t beat;
+    axis_pkt_to_stream_pkg::pkt_to_stream_fifo_t beat_out;
 
 
     // States
@@ -55,7 +61,8 @@ module  axis_deframer
                   S_HEADER,
                   S_TIME,
                   S_PAYLOAD,
-                  S_PURGE
+                  S_PURGE,
+                  S_COEF
                   } state;
 
 
@@ -87,7 +94,8 @@ module  axis_deframer
                             // then jump straight into payload deframing.
                             if (
                                 (header.packet_type == INT16_COMPLEX) ||
-                                (header.packet_type == INT16_COMPLEX_EOB)
+                                (header.packet_type == INT16_COMPLEX_EOB) ||
+                                (EXTENDED_TX_ENABLE && is_extended_tx_type(header.packet_type))
                                 ) begin
                                 // Synchronous, get time next.
                                 state <= S_TIME;
@@ -108,7 +116,8 @@ module  axis_deframer
                         flow_id <= header.flow_id;
                         seq_num <= header.seq_id;
                         end_of_burst <= (header.packet_type == INT16_COMPLEX_EOB) ||
-                                        (header.packet_type == INT16_COMPLEX_ASYNC_EOB);
+                                        (header.packet_type == INT16_COMPLEX_ASYNC_EOB) ||
+                                        (EXTENDED_TX_ENABLE && (header.packet_type == INT16_COMPLEX_EXTENDED_TX_EOB));
                         odd_length <= axis_pkt_in.tdata[34]; // Complex samples are 32bits.
                     end // if (axis_pkt_in.tvalid)
                 end // case: S_HEADER
@@ -121,11 +130,28 @@ module  axis_deframer
                         if (axis_pkt_in.tlast) begin
                             // Malformed runt packet, go back idle.
                             state <= S_HEADER;
+                        end else if (EXTENDED_TX_ENABLE && ext_tx) begin
+                            state <= S_COEF;
                         end else begin
                             state <= S_PAYLOAD;
                         end
                     end
                 end // case: S_TIME
+                //
+                // Coefficient beat of an extended TX packet, captured by ext_coef.
+                // Qualified by EXTENDED_TX_ENABLE so that when it is clear this state
+                // has no transitions and the state encoding is unchanged.
+                //
+                S_COEF: begin
+                    if (EXTENDED_TX_ENABLE && axis_pkt_in.tvalid) begin
+                        if (axis_pkt_in.tlast) begin
+                            // Malformed runt packet with no samples, go back idle.
+                            state <= S_HEADER;
+                        end else begin
+                            state <= S_PAYLOAD;
+                        end
+                    end
+                end // case: S_COEF
                 //
                 // Pass through Payload beats until tlast asserted and passed through
                 //
@@ -150,7 +176,6 @@ module  axis_deframer
     end // always_ff @ (posedge clk)
 
     always_comb begin
-        automatic axis_pkt_to_stream_pkg::pkt_to_stream_fifo_t beat_out;
         automatic drat_protocol::payload_beat_t beat_in = populate_int16_complex_beat(axis_pkt_in.tdata);
 
         axis_tail_out.tvalid = axis_pkt_in.tvalid && (state == S_PAYLOAD);
@@ -167,12 +192,52 @@ module  axis_deframer
         beat_out.samples.i1 = beat_in.int16_complex.i1;
         beat_out.samples.q1 = beat_in.int16_complex.q1;
 
-        axis_tail_out.tdata = beat_out;
-
         // TLAST Unused, FIFO stream is sample not packet oriented.
         // EOP/EOB flags in metadata fields.
         axis_tail_out.tlast = 1'b0;
 
     end
+
+    //
+    // Extended TX packets carry a per-packet coefficient in the beat after the timestamp.
+    // It is stored alongside every sample line of that packet in the egress FIFO.
+    //
+    generate
+        if (EXTENDED_TX_ENABLE) begin: extended_tx
+            // Coefficient extracted from S_COEF beat
+            logic [31:0] ext_coef;
+            axis_pkt_to_stream_pkg::pkt_to_stream_ext_fifo_t ext_beat_out;
+
+            always_ff @(posedge clk) begin
+                if (rst) begin
+                    ext_tx <= 1'b0;
+                    ext_coef <= 32'h0;
+                end else begin
+                    automatic drat_protocol::pkt_header_t header =
+                        drat_protocol::populate_header_no_timestamp(axis_pkt_in.tdata);
+                    if ((state == S_HEADER) && axis_pkt_in.tvalid && enable_in) begin
+                        ext_tx <= is_extended_tx_type(header.packet_type);
+                    end
+                    if ((state == S_COEF) && axis_pkt_in.tvalid) begin
+                        ext_coef <= axis_pkt_in.tdata[31:0];
+                    end
+                end
+            end
+
+            always_comb begin
+                ext_beat_out.ext_valid = ext_tx;
+                ext_beat_out.coef = ext_coef;
+                ext_beat_out.base = beat_out;
+
+                axis_tail_out.tdata = ext_beat_out;
+            end
+        end else begin: no_extended_tx
+            assign ext_tx = 1'b0;
+
+            always_comb begin
+                axis_tail_out.tdata = beat_out;
+            end
+        end
+    endgenerate
 
 endmodule // axis_deframer

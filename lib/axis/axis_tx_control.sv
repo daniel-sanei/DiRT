@@ -94,7 +94,7 @@ module axis_tx_control
     pkt_to_stream_fifo_t beat;
 
     always_comb begin
-        beat = axis_head_in.tdata;
+        beat = axis_head_in.tdata[$bits(pkt_to_stream_fifo_t)-1:0];
     end
 
     //

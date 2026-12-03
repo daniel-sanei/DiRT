@@ -19,7 +19,8 @@ module dsp_tx
     parameter TX_DATA_FIFO_SIZE = 12,  // Must be substantial for high TX rates and large MTU's
     parameter TX_STATUS_FIFO_SIZE = 5, // Default to SRL32 implementation
     parameter IQ_WIDTH = 16,  // Default from axis_stream_to_pkt_wrapper
-    parameter bit USE_ULTRA = 0  // USE ULTRA RAM for FIFO implementation
+    parameter bit USE_ULTRA = 0,  // USE ULTRA RAM for FIFO implementation
+    parameter bit EXTENDED_TX_ENABLE = 0  // Accept INT16_COMPLEX_EXTENDED_TX* packets with per-packet coefficient
     )
    (
     input wire          clk,
@@ -43,6 +44,10 @@ module dsp_tx
     input wire [63:0]   system_time,
     // Flag active TX operation
     output logic        run,
+    // Per-packet coefficient for the sample on axis_tx_sample (extended TX packets only).
+    // Not registered like run, so it stays aligned with the unregistered sample bus.
+    output logic        ext_coef_valid,
+    output logic [31:0] ext_coef,
     // TX Sample Output Bus
     axis_t.master axis_tx_sample,
     // DRaT packets in
@@ -98,7 +103,10 @@ module dsp_tx
    //-------------------------------------------------------------------------------
    // Unpack packets in sync with time to present stream on sample bus
    //-------------------------------------------------------------------------------
-   axis_pkt_to_stream axis_pkt_to_stream_i0
+   axis_pkt_to_stream #(
+                        .EXTENDED_TX_ENABLE(EXTENDED_TX_ENABLE)
+                        )
+   axis_pkt_to_stream_i0
      (
       .clk(clk),
       .rst(rst),
@@ -118,6 +126,9 @@ module dsp_tx
       .error_policy_next_packet(csr_tx_error_policy_next_packet),
       // Flag Output beats that are active sample data vs zero padding
       .run_out(run_out),
+      // Per-packet coefficient, same cycle as axis_tx_sample
+      .ext_coef_valid_out(ext_coef_valid),
+      .ext_coef_out(ext_coef),
       // Dirt/DRat packetized stream in
       .axis_pkt(axis_tx_packet_fifo),
       // Status pkt stream out
