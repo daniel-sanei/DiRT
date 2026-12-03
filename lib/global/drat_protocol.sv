@@ -71,6 +71,11 @@ typedef enum logic [7:0]
    // Integer complex numbers in a 16bit format for extended2 packet type. Whole burst in one packet.
    // Marks end of frame (bit 4, as for the other EOB types).
    INT16_COMPLEX_EXTENDED2_EOB=8'h54,
+   // Integer complex numbers in a 16bit format for extended TX packet type (third header word carries
+   // the TX coefficient in bits 31:0 as {I, Q}, signed Q1.15; bits 63:32 reserved).
+   INT16_COMPLEX_EXTENDED_TX=8'h46,
+   // Integer complex numbers in a 16bit format for extended TX packet type. Marks end of burst.
+   INT16_COMPLEX_EXTENDED_TX_EOB=8'h56,
    // Integer real numbers in a 16bit format. Used for example, for real valued sample data.
    INT16_REAL=8'h01,
    // Integer complex numbers in a 12bit (packed) format. Used for example for IQ sample data.
@@ -300,7 +305,7 @@ typedef struct packed
 
 //-------------------------------------------------------------------------------
 //-- Packet type classification. Arguments are raw 8-bit codes so header bits can
-//-- be classified without a cast. 0x60/0x70 belong to neither extended family.
+//-- be classified without a cast. 0x60/0x70 belong to none of the extended families.
 //-------------------------------------------------------------------------------
 function automatic logic is_extended_type (input logic [7:0] packet_type);
    return (packet_type == INT16_COMPLEX_EXTENDED) ||
@@ -312,6 +317,11 @@ function automatic logic is_extended2_type (input logic [7:0] packet_type);
           (packet_type == INT16_COMPLEX_EXTENDED2_EOBB) ||
           (packet_type == INT16_COMPLEX_EXTENDED2_EOB);
 endfunction : is_extended2_type
+
+function automatic logic is_extended_tx_type (input logic [7:0] packet_type);
+   return (packet_type == INT16_COMPLEX_EXTENDED_TX) ||
+          (packet_type == INT16_COMPLEX_EXTENDED_TX_EOB);
+endfunction : is_extended_tx_type
 
 // End of frame: bit 4 of the packet type (the EOB bit).
 /* verilator lint_off UNUSEDSIGNAL */ // Only bit 4 is read, by definition.
@@ -327,15 +337,15 @@ function automatic logic is_end_of_burst_type (input logic [7:0] packet_type);
           is_end_of_frame_type(packet_type);
 endfunction : is_end_of_burst_type
 
-// Bytes before the first sample: 16 normal, 24 extended, 544 extended2.
+// Bytes before the first sample: 16 normal, 24 extended and extended TX, 544 extended2.
 // Warning: INT16_COMPLEX_EXTENDED_ASYNC (0x60) and _ASYNC_EOB (0x70) belong to
-// neither predicate family, so this returns 16 for them, although the
+// none of the predicate families, so this returns 16 for them, although the
 // existing extended model (DRaTPacketExtended) gives them a 24 byte header.
 // Do not use header_bytes to size 0x60/0x70 packets.
 function automatic logic [15:0] header_bytes (input logic [7:0] packet_type);
    if (is_extended2_type(packet_type)) begin
       return 16'd544;
-   end else if (is_extended_type(packet_type)) begin
+   end else if (is_extended_type(packet_type) || is_extended_tx_type(packet_type)) begin
       return 16'd24;
    end else begin
       return 16'd16;
