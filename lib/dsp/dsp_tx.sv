@@ -44,8 +44,8 @@ module dsp_tx
     input wire [63:0]   system_time,
     // Flag active TX operation
     output logic        run,
-    // Per-packet coefficient for the sample on axis_tx_sample (extended TX packets only).
-    // Not registered like run, so it stays aligned with the unregistered sample bus.
+    // Coefficient of the extended TX packet at the head of the sample FIFO (extended TX packets only).
+    // Valid from before the packet's first sample on axis_tx_sample until its last. Not registered.
     output logic        ext_coef_valid,
     output logic [31:0] ext_coef,
     // TX Sample Output Bus
@@ -126,7 +126,7 @@ module dsp_tx
       .error_policy_next_packet(csr_tx_error_policy_next_packet),
       // Flag Output beats that are active sample data vs zero padding
       .run_out(run_out),
-      // Per-packet coefficient, same cycle as axis_tx_sample
+      // Coefficient of the extended TX packet at the FIFO head
       .ext_coef_valid_out(ext_coef_valid),
       .ext_coef_out(ext_coef),
       // Dirt/DRat packetized stream in

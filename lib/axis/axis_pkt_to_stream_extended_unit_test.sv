@@ -14,9 +14,18 @@
 //   {1, packet uid, sample index}, so idle, error and purge samples (zero) and
 //   real samples cannot be confused. The pad sample of an odd packet is a code
 //   that is never expected.
-// * Contract: ext_coef_valid = 1 and ext_coef = that packet's coefficient for
-//   every real sample of an extended packet; ext_coef_valid = 0 on every other
-//   accepted sample (normal packets, idle, error, purge, underflow).
+// * Contract: {ext_coef_valid, ext_coef} follows the line at the head of the
+//   sample FIFO. ext_coef_valid = 1 and ext_coef = that packet's coefficient
+//   for every real sample of an extended packet, and ext_coef_valid = 0 for
+//   every real sample of a normal or async packet. On idle, error and purge
+//   samples only the sample value (zero) is checked: ext_coef_valid may be 1
+//   there while an extended line waits at the head. With the parameter off it
+//   is 0 on every sample. With nothing queued at the end of a scenario it must
+//   be 0.
+// * Coefficient windows (ext_coef_ahead_of_first_sample): for bursts queued
+//   ahead of their timestamps, ext_coef_valid = 1 and ext_coef = the burst's
+//   coefficient on every clock, not only accept cycles, from before the first
+//   sample through the last.
 // * Timing model: a burst (or a resynchronised packet) whose timestamp is ts
 //   plays its first sample on the first accept cycle with system_time > ts and
 //   one sample per accept cycle after that. A burst is late when the
@@ -73,6 +82,9 @@ module axis_pkt_to_stream_extended_unit_test;
    // never equals a real sample code, and it is not zero.
    localparam logic [31:0] PAD_SAMPLE = 32'h5A5A_A5A5;
    localparam longint NEVER = 64'h7FFF_FFFF_FFFF_FFFF;
+   // Clocks before the first sample of a burst queued ahead of its timestamp
+   // for which its coefficient must already be valid.
+   localparam int COEF_LEAD = 64;
 
    // Packet type codes, written as literals so the model does not take them
    // from the package under test.
@@ -270,9 +282,18 @@ module axis_pkt_to_stream_extended_unit_test;
       longint latest;
    } seg_t;
 
+   // On every clock from t0 to t1, ext_coef_valid = 1 and ext_coef = coef.
+   typedef struct {
+      longint      t0;
+      longint      t1;
+      logic [31:0] coef;
+      int          label;
+   } cwin_t;
+
    pkt_t        pkts[$];
    exp_sample_t exp_q[$];
    seg_t        segs[$];
+   cwin_t       cwins[$];
    int          uid_next = 1;
    int          coef_next = 0;
    longint      scenario_end;
@@ -443,6 +464,18 @@ module axis_pkt_to_stream_extended_unit_test;
       bump_end(latest + step() * total_samples(h));
    endfunction
 
+   // Expect the coefficient of burst h (taken from its first packet) on every
+   // clock from t0 through the burst's last sample.
+   function automatic void expect_coef_window(input longint t0, input int h[$], input int label);
+      cwin_t w;
+      w.t0 = t0;
+      w.t1 = burst_end(h);
+      w.coef = pkts[h[0]].coef;
+      w.label = label;
+      cwins.push_back(w);
+      bump_end(w.t1);
+   endfunction
+
    function automatic void expect_status(input logic [31:0] code, input logic [31:0] low,
                                          input logic [31:0] low_mask = 32'hFFFF_FFFF,
                                          input bit optional = 1'b0);
@@ -467,6 +500,7 @@ module axis_pkt_to_stream_extended_unit_test;
       pkts.delete();
       exp_q.delete();
       segs.delete();
+      cwins.delete();
       got_st.delete();
       exp_st.delete();
       exp_st_mask.delete();
@@ -541,9 +575,12 @@ module axis_pkt_to_stream_extended_unit_test;
          cur_index = cur_index + 1;
          n_real = n_real + 1;
       end else begin
-         if ((obs_data !== 32'h0) || (obs_cv !== 1'b0)) begin
+         // ext_coef_valid follows the FIFO head line, so it may be 1 while an
+         // extended line waits for its timestamp or is purged. Only the
+         // parameter-off instance must keep it at 0.
+         if ((obs_data !== 32'h0) || (sel_off && (obs_cv !== 1'b0))) begin
             mon_fail($sformatf({"t=%0d idle/error sample: got data=%h ext_coef_valid=%b ext_coef=%h,",
-                                " expected data=0 ext_coef_valid=0"},
+                                " expected data=0 (ext_coef_valid=0 with the parameter off)"},
                                t, obs_data, obs_cv, obs_coef));
          end
          n_idle = n_idle + 1;
@@ -558,6 +595,21 @@ module axis_pkt_to_stream_extended_unit_test;
    always @(negedge clk) begin
       if (mon_enable && obs_valid && sink_tready) begin
          check_accept();
+      end
+   end
+
+   // Coefficient window monitor: every clock, accept cycle or not.
+   always @(negedge clk) begin
+      if (mon_enable) begin
+         while ((cwins.size() > 0) && (now() > cwins[0].t1)) void'(cwins.pop_front());
+         if ((cwins.size() > 0) && (now() >= cwins[0].t0)) begin
+            if ((obs_cv !== 1'b1) || (obs_coef !== cwins[0].coef)) begin
+               mon_fail($sformatf({"t=%0d coefficient window %0d (%0d to %0d): got ext_coef_valid=%b",
+                                   " ext_coef=%h, expected ext_coef_valid=1 ext_coef=%h"},
+                                  now(), cwins[0].label, cwins[0].t0, cwins[0].t1, obs_cv, obs_coef,
+                                  cwins[0].coef));
+            end
+         end
       end
    end
 
@@ -673,6 +725,9 @@ module axis_pkt_to_stream_extended_unit_test;
       wait_until(scenario_end + 64);
       `FAIL_UNLESS_LOG((segs.size() == 0) && (cur_left == 0),
                        $sformatf("%s: %0d segments and %0d samples did not play", what, segs.size(), exp_q.size()))
+      // Nothing is queued now, so no head line can hold the flag.
+      `FAIL_UNLESS_LOG(obs_cv === 1'b0,
+                       $sformatf("%s: ext_coef_valid=%b with no samples queued", what, obs_cv))
       j = 0;
       for (int i = 0; i < exp_st.size(); i++) begin
          matched = (j < got_st.size()) && ((got_st[j] & exp_st_mask[i]) == (exp_st[i] & exp_st_mask[i]));
@@ -832,6 +887,47 @@ module axis_pkt_to_stream_extended_unit_test;
             expect_play(pkts[e[0]].ts, e, 5); expect_eob_ack(e[0]);
             send_all(a); send_all(b); send_all(c); send_all(d); send_all(e);
             run_to_completion($sformatf("back-to-back cadence=%0d parity=%0d", ci, par));
+         end
+      end
+   `SVTEST_END
+
+   //-------------------------------------------------------------------------
+   // Coefficient in place ahead of the first sample. Three extended bursts,
+   // each with one coefficient, all queued before the first timestamp. On
+   // every clock the burst's coefficient must be valid: for A from COEF_LEAD
+   // clocks before its first sample, for B and C from the clock after the
+   // previous burst's last sample, through the burst's own last sample, with
+   // no dropout at packet boundaries. B follows A gaplessly, so B's
+   // coefficient must not appear up to and including A's last sample.
+   //-------------------------------------------------------------------------
+   `SVTEST(ext_coef_ahead_of_first_sample)
+      cadence_t cads[3];
+      int a[$], b[$], c[$];
+      int lens[$];
+      logic [31:0] coefs[$], k;
+      cads[0] = CAD_FULL; cads[1] = CAD_HALF0; cads[2] = CAD_HALF1;
+      for (int ci = 0; ci < 3; ci++) begin
+         for (int par = 0; par < 2; par++) begin
+            cadence = cads[ci];
+            k = new_coef();
+            lens = {5, 6, 3}; coefs = {k, k, k};
+            add_burst(a, at_parity(now() + 200, par), lens, coefs);
+            // Gapless: first tick after A's last sample.
+            k = new_coef();
+            lens = {4, 7}; coefs = {k, k};
+            add_burst(b, burst_end(a) + 1, lens, coefs);
+            lens = {1}; coefs = {new_coef()};
+            add_burst(c, at_parity(burst_end(b) + 30, par), lens, coefs);
+            expect_play(pkts[a[0]].ts, a, 1); expect_eob_ack(a[2]);
+            expect_play(pkts[b[0]].ts, b, 2); expect_eob_ack(b[1]);
+            expect_play(pkts[c[0]].ts, c, 3); expect_eob_ack(c[0]);
+            expect_coef_window(first_accept(pkts[a[0]].ts) - COEF_LEAD, a, 1);
+            expect_coef_window(burst_end(a) + 1, b, 2);
+            expect_coef_window(burst_end(b) + 1, c, 3);
+            send_all(a); send_all(b); send_all(c);
+            `FAIL_UNLESS_LOG(now() < first_accept(pkts[a[0]].ts) - COEF_LEAD,
+                             "stimulus not loaded before the first coefficient window")
+            run_to_completion($sformatf("coefficient ahead cadence=%0d parity=%0d", ci, par));
          end
       end
    `SVTEST_END

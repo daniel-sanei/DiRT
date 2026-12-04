@@ -68,8 +68,8 @@ module axis_pkt_to_stream
      input logic        error_policy_next_packet,
      // Flag Output beats that are active sample data vs zero padding
      output logic       run_out,
-     // Coefficient of the extended TX packet that the current output sample came from.
-     // Valid flag is 0 for all other output beats. Same cycle as axis_stream.
+     // Coefficient of the extended TX packet at the head of the sample FIFO.
+     // Valid from when the packet reaches the head, before its first sample, until its last line is consumed.
      output logic        ext_coef_valid_out,
      output logic [31:0] ext_coef_out,
      // Dirt/DRat packetized stream in
@@ -159,15 +159,15 @@ module axis_pkt_to_stream
                                        );
 
     //
-    // Coefficient comes from the same FIFO head line as the output sample, so it stays aligned.
-    // run_out is 0 in idle, error, underflow and bad sequence cycles, which then use the CSR coefficient.
+    // Coefficient comes from the FIFO head line, so it is in place while that line waits for its timestamp.
+    // Only zeros are output during the wait, and the head line is never ahead of the burst being played.
     //
     generate
         if (EXTENDED_TX_ENABLE) begin: extended_tx
             pkt_to_stream_ext_fifo_t head;
 
             assign head = axis_head.tdata;
-            assign ext_coef_valid_out = run_out && head.ext_valid;
+            assign ext_coef_valid_out = axis_head.tvalid && head.ext_valid;
             assign ext_coef_out = head.coef;
         end else begin: no_extended_tx
             assign ext_coef_valid_out = 1'b0;
